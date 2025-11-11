@@ -23,9 +23,17 @@ public class SSHConnectionManager {
     private final Map<String, ChannelShell> channels = new ConcurrentHashMap<>();
 
     /**
-     * 建立SSH连接
+     * 建立SSH连接 (密码认证)
      */
     public String createConnection(String host, int port, String username, String password) {
+        return createConnection(host, port, username, password, null, null);
+    }
+
+    /**
+     * 建立SSH连接 (支持密码和密钥认证)
+     */
+    public String createConnection(String host, int port, String username, String password, 
+                                   String privateKey, String passphrase) {
         try {
             JSch jsch = new JSch();
             Session session = jsch.getSession(username, host, port);
@@ -33,9 +41,35 @@ public class SSHConnectionManager {
             // 配置连接参数
             Properties config = new Properties();
             config.put("StrictHostKeyChecking", "no");
-            config.put("PreferredAuthentications", "password");
+            
+            // 如果提供了私钥，使用密钥认证
+            if (privateKey != null && !privateKey.trim().isEmpty()) {
+                try {
+                    // 将私钥添加到JSch
+                    if (passphrase != null && !passphrase.trim().isEmpty()) {
+                        jsch.addIdentity("key", privateKey.getBytes(), null, passphrase.getBytes());
+                    } else {
+                        jsch.addIdentity("key", privateKey.getBytes(), null, null);
+                    }
+                    config.put("PreferredAuthentications", "publickey,password");
+                    log.info("使用SSH密钥认证连接: {}@{}:{}", username, host, port);
+                } catch (JSchException e) {
+                    log.warn("私钥认证失败，回退到密码认证: {}", e.getMessage());
+                    // 如果密钥认证失败，回退到密码认证
+                    if (password != null && !password.trim().isEmpty()) {
+                        session.setPassword(password);
+                        config.put("PreferredAuthentications", "password,keyboard-interactive");
+                    }
+                }
+            } else {
+                // 使用密码认证
+                if (password != null && !password.trim().isEmpty()) {
+                    session.setPassword(password);
+                    config.put("PreferredAuthentications", "password,keyboard-interactive");
+                }
+            }
+            
             session.setConfig(config);
-            session.setPassword(password);
 
             // 建立连接
             session.connect(30000); // 30秒超时

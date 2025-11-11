@@ -3,7 +3,7 @@ package com.kklsqm.webssh.controller;
 import com.jcraft.jsch.ChannelShell;
 import com.jcraft.jsch.JSchException;
 import com.kklsqm.webssh.common.SSHConnectionManager;
-import jakarta.annotation.Resource;
+import com.kklsqm.webssh.service.CommandHistoryService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.messaging.handler.annotation.MessageMapping;
@@ -37,7 +37,10 @@ public class SSHStompController {
 
     private final SimpMessagingTemplate messagingTemplate;
 
+    private final CommandHistoryService commandHistoryService;
+
     private final Map<String, String> userConnections = new ConcurrentHashMap<>();
+    private final Map<String, Integer> sessionServerMap = new ConcurrentHashMap<>(); // 会话ID -> 服务器ID
 
     /**
      * 建立SSH连接
@@ -51,10 +54,19 @@ public class SSHStompController {
             int port = payload.get("port") != null ? (Integer) payload.get("port") : 22;
             String username = (String) payload.get("username");
             String password = (String) payload.get("password");
+            String privateKey = (String) payload.get("privateKey");
+            String passphrase = (String) payload.get("passphrase");
 
-            String connectionId = connectionManager.createConnection(host, port, username, password);
+            String connectionId = connectionManager.createConnection(host, port, username, password, privateKey, passphrase);
             String sessionId = (principal != null) ? principal.getName() : UUID.randomUUID().toString();
             userConnections.put(sessionId, connectionId);
+            
+            // 如果提供了serverId，保存会话和服务器映射关系
+            Object serverIdObj = payload.get("serverId");
+            if (serverIdObj != null) {
+                Integer serverId = serverIdObj instanceof Integer ? (Integer) serverIdObj : Integer.valueOf(serverIdObj.toString());
+                sessionServerMap.put(sessionId, serverId);
+            }
 
             ChannelShell channel = connectionManager.getChannel(connectionId);
             startSSHChannel(sessionId, channel);
@@ -71,10 +83,15 @@ public class SSHStompController {
      */
     @MessageMapping("/ssh/command")
     public void command(@Payload Map<String, Object> payload, Principal principal) {
-        String connectionId = userConnections.get(principal.getName());
+        String sessionId = principal != null ? principal.getName() : null;
+        if (sessionId == null) return;
+        
+        String connectionId = userConnections.get(sessionId);
         if (connectionId == null) return;
 
         String command = (String) payload.get("command");
+        if (command == null || command.trim().isEmpty()) return;
+        
         ChannelShell channel = connectionManager.getChannel(connectionId);
 
         if (channel != null && channel.isConnected()) {
@@ -82,6 +99,12 @@ public class SSHStompController {
                 OutputStream out = channel.getOutputStream();
                 out.write((command + "\n").getBytes());
                 out.flush();
+                
+                // 保存命令历史
+                Integer serverId = sessionServerMap.get(sessionId);
+                if (serverId != null) {
+                    commandHistoryService.saveCommand(serverId, sessionId, command);
+                }
             } catch (IOException e) {
                 log.error("发送SSH命令失败", e);
             }
@@ -93,16 +116,24 @@ public class SSHStompController {
      */
     @MessageMapping("/ssh/disconnect")
     public void disconnect(Principal principal) {
-        String connectionId = userConnections.remove(principal.getName());
+        String sessionId = principal != null ? principal.getName() : null;
+        if (sessionId == null) return;
+        
+        String connectionId = userConnections.remove(sessionId);
+        sessionServerMap.remove(sessionId);
+        
         if (connectionId != null) {
             connectionManager.closeConnection(connectionId);
-            log.info("SSH连接断开: {}", principal.getName());
+            log.info("SSH连接断开: {}", sessionId);
         }
     }
 
     @MessageMapping("/ssh/input")
     public void input(@Payload Map<String, Object> payload, Principal principal) {
-        String connectionId = userConnections.get(principal.getName());
+        String sessionId = principal != null ? principal.getName() : null;
+        if (sessionId == null) return;
+        
+        String connectionId = userConnections.get(sessionId);
         if (connectionId == null) return;
 
         String inputData = (String) payload.get("data");

@@ -81,11 +81,42 @@ public class ServerController {
     @PostMapping("/test")
     public ResponseEntity<Map<String, Object>> testConnection(@RequestBody SshService server) {
         try {
-            // 简单的连接测试
             JSch jsch = new JSch();
             Session session = jsch.getSession(server.getUsername(), server.getHost(), server.getPort());
-            session.setPassword(server.getPassword());
-            session.setConfig("StrictHostKeyChecking", "no");
+            
+            java.util.Properties config = new java.util.Properties();
+            config.put("StrictHostKeyChecking", "no");
+            
+            // 支持密钥认证和密码认证
+            String authType = server.getAuthType();
+            if (authType != null && "key".equals(authType) && server.getPrivateKey() != null && !server.getPrivateKey().trim().isEmpty()) {
+                try {
+                    // 使用密钥认证
+                    String privateKey = server.getPrivateKey();
+                    String passphrase = server.getPassphrase();
+                    if (passphrase != null && !passphrase.trim().isEmpty()) {
+                        jsch.addIdentity("key", privateKey.getBytes(), null, passphrase.getBytes());
+                    } else {
+                        jsch.addIdentity("key", privateKey.getBytes(), null, null);
+                    }
+                    config.put("PreferredAuthentications", "publickey,password");
+                } catch (Exception e) {
+                    log.warn("私钥认证失败，回退到密码认证: {}", e.getMessage());
+                    // 回退到密码认证
+                    if (server.getPassword() != null && !server.getPassword().trim().isEmpty()) {
+                        session.setPassword(server.getPassword());
+                        config.put("PreferredAuthentications", "password,keyboard-interactive");
+                    }
+                }
+            } else {
+                // 使用密码认证
+                if (server.getPassword() != null && !server.getPassword().trim().isEmpty()) {
+                    session.setPassword(server.getPassword());
+                    config.put("PreferredAuthentications", "password,keyboard-interactive");
+                }
+            }
+            
+            session.setConfig(config);
             session.connect(5000); // 5秒超时
             session.disconnect();
 

@@ -8,7 +8,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * 功能:
+ * 功能: mybatis plus 配置 - 配置分页插件
  * 作者: 沙琪马
  * 日期: 2025/8/20 10:20
  */

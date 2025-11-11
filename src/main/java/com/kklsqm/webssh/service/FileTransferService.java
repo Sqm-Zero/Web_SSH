@@ -222,11 +222,40 @@ public class FileTransferService {
     private Session createSession(SshService server) throws JSchException {
         JSch jsch = new JSch();
         Session session = jsch.getSession(server.getUsername(), server.getHost(), server.getPort());
-        session.setPassword(server.getPassword());
 
         Properties config = new Properties();
         config.put("StrictHostKeyChecking", "no");
-        config.put("PreferredAuthentications", "password");
+
+        // 支持密钥认证和密码认证
+        String authType = server.getAuthType();
+        if (authType != null && "key".equals(authType) && server.getPrivateKey() != null && !server.getPrivateKey().trim().isEmpty()) {
+            try {
+                // 使用密钥认证
+                String privateKey = server.getPrivateKey();
+                String passphrase = server.getPassphrase();
+                if (passphrase != null && !passphrase.trim().isEmpty()) {
+                    jsch.addIdentity("key", privateKey.getBytes(), null, passphrase.getBytes());
+                } else {
+                    jsch.addIdentity("key", privateKey.getBytes(), null, null);
+                }
+                config.put("PreferredAuthentications", "publickey,password");
+                log.debug("使用SSH密钥认证: {}@{}:{}", server.getUsername(), server.getHost(), server.getPort());
+            } catch (JSchException e) {
+                log.warn("私钥认证失败，回退到密码认证: {}", e.getMessage());
+                // 回退到密码认证
+                if (server.getPassword() != null && !server.getPassword().trim().isEmpty()) {
+                    session.setPassword(server.getPassword());
+                    config.put("PreferredAuthentications", "password,keyboard-interactive");
+                }
+            }
+        } else {
+            // 使用密码认证
+            if (server.getPassword() != null && !server.getPassword().trim().isEmpty()) {
+                session.setPassword(server.getPassword());
+                config.put("PreferredAuthentications", "password,keyboard-interactive");
+            }
+        }
+
         session.setConfig(config);
         session.connect(10000); // 10秒超时
 

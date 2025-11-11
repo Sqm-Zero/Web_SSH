@@ -40,6 +40,22 @@ public class DashboardController {
     private static final long CACHE_DURATION_MS = 5 * 60 * 1000; // 5分钟缓存
 
     /**
+     * 创建SSH连接的辅助方法
+     */
+    private String createSSHConnection(SshService server) {
+        if (server.getAuthType() != null && "key".equals(server.getAuthType())) {
+            return connectionManager.createConnection(
+                    server.getHost(), server.getPort(), server.getUsername(), 
+                    server.getPassword(), server.getPrivateKey(), server.getPassphrase()
+            );
+        } else {
+            return connectionManager.createConnection(
+                    server.getHost(), server.getPort(), server.getUsername(), server.getPassword()
+            );
+        }
+    }
+
+    /**
      * 获取服务器性能指标 (CPU, Memory, Disk)
      * @param serverId 服务器ID
      * @return 包含指标的 ResponseEntity
@@ -53,9 +69,7 @@ public class DashboardController {
                     .orElseThrow(() -> new RuntimeException("服务器未找到"));
 
             // 通过 SSH 连接管理器创建临时连接来执行命令
-            String connectionId = connectionManager.createConnection(
-                    server.getHost(), server.getPort(), server.getUsername(), server.getPassword()
-            );
+            String connectionId = createSSHConnection(server);
 
             try {
                 Session session = connectionManager.getSession(connectionId);
@@ -136,9 +150,7 @@ public class DashboardController {
                 return ResponseEntity.ok(response);
             }
 
-            String connectionId = connectionManager.createConnection(
-                    server.getHost(), server.getPort(), server.getUsername(), server.getPassword()
-            );
+            String connectionId = createSSHConnection(server);
 
             try {
                 Session session = Optional.ofNullable(connectionManager.getSession(connectionId))
@@ -201,9 +213,7 @@ public class DashboardController {
             SshService server = Optional.ofNullable(serverService.getById(serverId))
                     .orElseThrow(() -> new RuntimeException("服务器未找到"));
 
-            String connectionId = connectionManager.createConnection(
-                    server.getHost(), server.getPort(), server.getUsername(), server.getPassword()
-            );
+            String connectionId = createSSHConnection(server);
 
             try {
                 Session session = Optional.ofNullable(connectionManager.getSession(connectionId))
