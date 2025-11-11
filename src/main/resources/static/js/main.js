@@ -302,9 +302,45 @@ function loadServerConfig() {
     document.getElementById('host').value = server.host || '';
     document.getElementById('port').value = server.port || 22;
     document.getElementById('username').value = server.username || '';
-    document.getElementById('password').value = server.password || '';
     document.getElementById('serverName').value = server.name || '';
+    
+    // 加载认证类型
+    const authType = server.authType || 'password';
+    document.getElementById('authType').value = authType;
+    toggleAuthType();
+    
+    // 根据认证类型加载相应的字段
+    if (authType === 'key') {
+        document.getElementById('privateKey').value = server.privateKey || '';
+        document.getElementById('passphrase').value = server.passphrase || '';
+    } else {
+        document.getElementById('password').value = server.password || '';
+    }
+    
+    // 保存serverId用于命令历史
+    if (server.id) {
+        window.currentServerId = server.id;
+    }
+    
     alertOk('已加载服务器配置');
+}
+
+// 切换认证类型显示
+function toggleAuthType() {
+    const authType = document.getElementById('authType').value;
+    const passwordRow = document.getElementById('passwordRow');
+    const privateKeyRow = document.getElementById('privateKeyRow');
+    const passphraseRow = document.getElementById('passphraseRow');
+    
+    if (authType === 'key') {
+        passwordRow.classList.add('hidden');
+        privateKeyRow.classList.remove('hidden');
+        passphraseRow.classList.remove('hidden');
+    } else {
+        passwordRow.classList.remove('hidden');
+        privateKeyRow.classList.add('hidden');
+        passphraseRow.classList.add('hidden');
+    }
 }
 
 // --- 新增：日志面板控制 ---
@@ -559,27 +595,59 @@ function connectSSH(){
     const host = document.getElementById('host').value.trim();
     const port = parseInt(document.getElementById('port').value, 10) || 22;
     const username = document.getElementById('username').value.trim();
-    const password = document.getElementById('password').value;
+    const authType = document.getElementById('authType').value;
+    
     if (!host || !username) { return alertWarn('请填写主机与用户名'); }
+    
+    const connectPayload = { host, port, username };
+    
+    // 根据认证类型添加相应的认证信息
+    if (authType === 'key') {
+        const privateKey = document.getElementById('privateKey').value.trim();
+        const passphrase = document.getElementById('passphrase').value;
+        if (!privateKey) {
+            return alertWarn('请填写SSH私钥');
+        }
+        connectPayload.privateKey = privateKey;
+        if (passphrase) {
+            connectPayload.passphrase = passphrase;
+        }
+    } else {
+        const password = document.getElementById('password').value;
+        if (!password) {
+            return alertWarn('请填写密码');
+        }
+        connectPayload.password = password;
+    }
+    
+    // 添加serverId用于命令历史记录
+    if (window.currentServerId) {
+        connectPayload.serverId = window.currentServerId;
+    }
+    
     ensureStompConnected(() => {
-        stompClient.send('/app/ssh/connect', {}, JSON.stringify({ host, port, username, password }));
+        stompClient.send('/app/ssh/connect', {}, JSON.stringify(connectPayload));
         document.getElementById('disconnectBtn').disabled = false;
-        // 保存服务器配置（异步处理）
-        /*saveServerIfNeeded(host, port, username, password).then(() => {
-            if (!activeTab) createNewTab();
-        });*/
-        saveToLocal(host, port, username, password);
+        saveToLocal(host, port, username, authType === 'key' ? null : document.getElementById('password').value, authType);
         if (!activeTab) createNewTab();
     });
 }
 
 // 保存到本地存储
-function saveToLocal(host, port, username, password){
+function saveToLocal(host, port, username, password, authType){
     const name = document.getElementById('serverName').value.trim() || `${host}:${port}`;
     const list = JSON.parse(localStorage.getItem(KEY) || '[]');
     // 检查是否已存在，避免重复 (可选，提升用户体验)
     const existingIndex = list.findIndex(s => s.host === host && s.port === port && s.username === username);
-    const serverObj = { host, port, username, password, name };
+    const serverObj = { host, port, username, name, authType: authType || 'password' };
+    
+    if (authType === 'key') {
+        serverObj.privateKey = document.getElementById('privateKey').value;
+        serverObj.passphrase = document.getElementById('passphrase').value;
+    } else {
+        serverObj.password = password;
+    }
+    
     if (existingIndex >= 0) {
         list[existingIndex] = serverObj; // 更新现有条目
         alertInfo('已更新本地保存的服务器配置');
@@ -592,12 +660,26 @@ function saveToLocal(host, port, username, password){
 }
 
 // 保存到服务器
-async function saveToServer(host, port, username, password) { // 可以考虑不传 password
+async function saveToServer(host, port, username, password, authType, privateKey, passphrase) {
     try {
         const name = document.getElementById('serverName').value.trim();
-        // 注意：出于安全考虑，通常不建议将密码保存到服务器，除非有强加密措施。
-        // 这里为了兼容性保留，但强烈建议后端和前端都只保存 host/port/username/name
-        const serverData = { name: name || `${host}:${port}`, host, port, username, password };
+        const serverData = { 
+            name: name || `${host}:${port}`, 
+            host, 
+            port, 
+            username, 
+            authType: authType || 'password'
+        };
+        
+        // 根据认证类型添加相应的认证信息
+        if (authType === 'key') {
+            serverData.privateKey = privateKey;
+            if (passphrase) {
+                serverData.passphrase = passphrase;
+            }
+        } else {
+            serverData.password = password;
+        }
 
         const response = await fetch('/api/servers', {
             method: 'POST',
@@ -608,9 +690,14 @@ async function saveToServer(host, port, username, password) { // 可以考虑不
 
         if (result.success) {
             alertOk('已保存到服务器');
+            // 保存serverId
+            if (result.id) {
+                window.currentServerId = result.id;
+            }
             // 同时也更新本地列表，保持同步
-            // 注意：如果服务器返回了 ID，最好用服务器返回的完整数据更新本地
-            saveToLocal(host, port, username, ''); // 本地也保存，但密码留空或也保存（取决于策略）
+            saveToLocal(host, port, username, password, authType);
+            // 刷新服务器列表
+            await fetchServers();
             return true;
         } else {
             alertErr('保存到服务器失败: ' + result.message);
@@ -627,12 +714,29 @@ function manuallySaveToServer() {
     const host = document.getElementById('host').value.trim();
     const port = parseInt(document.getElementById('port').value, 10) || 22;
     const username = document.getElementById('username').value.trim();
-    const password = document.getElementById('password').value; // 通常不建议手动保存密码
+    const authType = document.getElementById('authType').value;
+    
     if (!host || !username) {
         alertWarn('请先填写主机地址和用户名');
         return;
     }
-    saveToServer(host, port, username, password);
+    
+    let password = null;
+    let privateKey = null;
+    let passphrase = null;
+    
+    if (authType === 'key') {
+        privateKey = document.getElementById('privateKey').value.trim();
+        passphrase = document.getElementById('passphrase').value;
+        if (!privateKey) {
+            alertWarn('请填写SSH私钥');
+            return;
+        }
+    } else {
+        password = document.getElementById('password').value;
+    }
+    
+    saveToServer(host, port, username, password, authType, privateKey, passphrase);
 }
 
 function disconnectSSH(){
@@ -648,13 +752,36 @@ async function testConnection() {
     const host = document.getElementById('host').value.trim();
     const port = parseInt(document.getElementById('port').value, 10) || 22;
     const username = document.getElementById('username').value.trim();
-    const password = document.getElementById('password').value;
+    const authType = document.getElementById('authType').value;
+    
     if (!host || !username) return alertWarn('请填写主机与用户名');
+    
+    const testData = { host, port, username, authType: authType || 'password' };
+    
+    // 根据认证类型添加相应的认证信息
+    if (authType === 'key') {
+        const privateKey = document.getElementById('privateKey').value.trim();
+        const passphrase = document.getElementById('passphrase').value;
+        if (!privateKey) {
+            return alertWarn('请填写SSH私钥');
+        }
+        testData.privateKey = privateKey;
+        if (passphrase) {
+            testData.passphrase = passphrase;
+        }
+    } else {
+        const password = document.getElementById('password').value;
+        if (!password) {
+            return alertWarn('请填写密码');
+        }
+        testData.password = password;
+    }
+    
     try {
         const res = await fetch('/api/servers/test', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ host, port, username, password })
+            body: JSON.stringify(testData)
         });
         const data = await res.json();
         if (data.success) {
@@ -751,19 +878,7 @@ function createNewTab(name){
     tabs.push({ id: tabId, name: name || 'SSH', term, fitAddon, searchAddon });
     activateTab(tabId);
 
-    // 添加resize监听，确保终端适应窗口
-    window.addEventListener('resize', () => {
-        if (isFullscreen) {
-            fitAddon.fit();
-        } else {
-            fitActiveTerminal();
-        }
-        updateStatus(term);
-        // 可选：告诉后端窗口大小
-        if (stompClient && connected) {
-            stompClient.send('/app/ssh/resize', {}, JSON.stringify({ cols: term.cols, rows: term.rows }));
-        }
-    });
+    // 不在这里绑定 resize，改为使用全局唯一的节流处理
 }
 
 function activateTab(tabId){
@@ -811,23 +926,34 @@ function closeTab(tabId){
          }));
      }
  }*/
-// 重写适配窗口函数为切换全屏 (恢复原始功能)
+// 适配当前活动终端到容器尺寸（不切换全屏）
 function fitActiveTerminal() {
-    toggleFullscreen();
+    const t = getActive();
+    if (!t) return;
+    t.fitAddon.fit();
+    updateStatus(t.term);
+    if (stompClient && connected) {
+        stompClient.send('/app/ssh/resize', {}, JSON.stringify({
+            cols: t.term.cols,
+            rows: t.term.rows
+        }));
+    }
 }
 
-// 切换全屏模式
-function toggleFullscreen() {
+// 切换终端全屏模式
+function toggleTerminalFullscreen() {
     const terminalContainer = document.getElementById('terminal-container');
+    const btn = document.getElementById('terminalFullscreenBtn');
+    if (!terminalContainer) return;
     if (!isFullscreen) {
         // 进入全屏模式
         terminalContainer.classList.add('fullscreen-terminal');
-        document.querySelector('[onclick="fitActiveTerminal()"]').innerHTML = '<i class="fa fa-compress"></i> 退出全屏';
+        if (btn) btn.innerHTML = '<i class="fa fa-compress"></i> 退出全屏';
         isFullscreen = true;
     } else {
         // 退出全屏模式
         terminalContainer.classList.remove('fullscreen-terminal');
-        document.querySelector('[onclick="fitActiveTerminal()"]').innerHTML = '<i class="fa fa-expand"></i> 全屏终端';
+        if (btn) btn.innerHTML = '<i class="fa fa-expand"></i> 全屏终端';
         isFullscreen = false;
     }
     // 适配终端大小
@@ -2003,19 +2129,20 @@ function toggleAutoRefresh() {
     }
 }
 
-// 切换全屏模式
-function toggleFullscreen() {
+// 切换仪表盘全屏模式
+function toggleDashboardFullscreen() {
     const container = document.querySelector('.dashboard-container');
-    const btn = document.querySelector('[onclick="toggleFullscreen()"]');
+    const btn = document.getElementById('dashboardFullscreenBtn');
+    if (!container || !btn) return;
     const icon = btn.querySelector('i');
     
     if (isDashboardFullscreen) {
         container.classList.remove('fullscreen');
-        icon.className = 'fa fa-expand';
+        if (icon) icon.className = 'fa fa-expand';
         isDashboardFullscreen = false;
     } else {
         container.classList.add('fullscreen');
-        icon.className = 'fa fa-compress';
+        if (icon) icon.className = 'fa fa-compress';
         isDashboardFullscreen = true;
     }
 }
@@ -2233,23 +2360,6 @@ function renderDashboard(metrics, services) {
         if (diskChart) diskChart.resize();
     };
     window.addEventListener('resize', handleResize);
-
-
-    // --- 添加 Docker 交互逻辑（改为右侧抽屉） ---
-    document.addEventListener('click', async function(event) {
-        // 点击服务项中的 Docker 项，打开右侧抽屉
-        if (event.target.closest('#docker-service-item')) {
-            const dockerServiceItem = event.target.closest('#docker-service-item');
-            const serverId = dockerServiceItem.dataset.serverId;
-            openDockerDrawer(serverId);
-        }
-
-        // 抽屉内部刷新按钮
-        if (event.target.closest('#dockerDrawerRefresh')) {
-            const serverId = currentDashboardServerId;
-            await refreshDockerDrawer(serverId);
-        }
-    });
 }
 
 // --- 新增：加载并显示 Docker 容器列表 ---
@@ -2559,6 +2669,40 @@ document.addEventListener('DOMContentLoaded', () => {
         // 确保容器可以获取焦点
         fileGridContainer.setAttribute('tabindex', '0');
     }
+
+    // 绑定终端工具栏按钮（替代内联 onclick）
+    const btnNewTab = document.getElementById('btnNewTab');
+    btnNewTab && btnNewTab.addEventListener('click', createNewTab);
+    const btnTermFull = document.getElementById('terminalFullscreenBtn');
+    btnTermFull && btnTermFull.addEventListener('click', toggleTerminalFullscreen);
+    const btnClear = document.getElementById('btnClearTerm');
+    btnClear && btnClear.addEventListener('click', clearActive);
+    const btnToggleLog = document.getElementById('btnToggleLog');
+    btnToggleLog && btnToggleLog.addEventListener('click', toggleLogPanel);
+
+    // 仪表盘按钮
+    const refreshBtn = document.getElementById('refreshBtn');
+    refreshBtn && refreshBtn.addEventListener('click', loadDashboardData);
+    const autoBtn = document.getElementById('autoRefreshBtn');
+    autoBtn && autoBtn.addEventListener('click', toggleAutoRefresh);
+    const dashFullBtn = document.getElementById('dashboardFullscreenBtn');
+    dashFullBtn && dashFullBtn.addEventListener('click', toggleDashboardFullscreen);
+});
+
+// 全局唯一 resize（节流）
+let __resizeTimer = null;
+window.addEventListener('resize', () => {
+    if (__resizeTimer) clearTimeout(__resizeTimer);
+    __resizeTimer = setTimeout(() => {
+        const t = getActive();
+        if (t) {
+            t.fitAddon.fit();
+            updateStatus(t.term);
+            if (stompClient && connected) {
+                stompClient.send('/app/ssh/resize', {}, JSON.stringify({ cols: t.term.cols, rows: t.term.rows }));
+            }
+        }
+    }, 120);
 });
 
 // 背景类型选择变化事件 ---
@@ -2573,8 +2717,13 @@ document.getElementById('backgroundType').addEventListener('change', function() 
 
 // ESC键退出全屏
 document.addEventListener('keydown', function(event) {
-    if (event.key === 'Escape' && isFullscreen) {
-        toggleFullscreen();
+    if (event.key === 'Escape') {
+        if (isFullscreen) {
+            toggleTerminalFullscreen();
+        }
+        if (isDashboardFullscreen) {
+            toggleDashboardFullscreen();
+        }
     }
 });
 
@@ -2624,6 +2773,26 @@ document.addEventListener('keydown', function(e) {
         return;
     }
 });
+
+// 单次绑定：Docker 交互（避免在 renderDashboard 内重复绑定）
+document.addEventListener('click', async function(event) {
+    const dockerServiceItem = event.target.closest('#docker-service-item');
+    if (dockerServiceItem) {
+        const serverId = dockerServiceItem.dataset.serverId;
+        openDockerDrawer(serverId);
+        return;
+    }
+    if (event.target.closest('#dockerDrawerRefresh')) {
+        const serverId = currentDashboardServerId;
+        await refreshDockerDrawer(serverId);
+        return;
+    }
+});
+
+// 暴露给全局（供内联 onclick 使用）
+window.fitActiveTerminal = fitActiveTerminal;
+window.toggleTerminalFullscreen = toggleTerminalFullscreen;
+window.toggleDashboardFullscreen = toggleDashboardFullscreen;
 
 // 为路径显示区域添加点击事件以激活输入框
 document.getElementById('currentPathDisplay').addEventListener('click', activatePathInput);

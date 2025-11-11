@@ -220,7 +220,7 @@
         }
         label { color:#cbd5e1; font-size: 14px; }
         .theme-light label { color: #64748b; }
-        input, select {
+        input, select, textarea {
             width:100%;
             padding:12px 14px;
             border-radius: 12px;
@@ -228,15 +228,26 @@
             background:#0a1328;
             color:#e5e7eb;
             outline: none;
+            font-family: inherit;
         }
         .theme-light input,
-        .theme-light select {
+        .theme-light select,
+        .theme-light textarea {
             border:1px solid #cbd5e1;
             background:#f1f5f9;
             color:#1e293b;
         }
-        input::placeholder { color:#6b7280; }
-        .theme-light input::placeholder { color:#94a3b8; }
+        input::placeholder,
+        textarea::placeholder { color:#6b7280; }
+        .theme-light input::placeholder,
+        .theme-light textarea::placeholder { color:#94a3b8; }
+        textarea {
+            resize: vertical;
+            min-height: 120px;
+            font-family: 'Courier New', monospace;
+            font-size: 0.9em;
+            line-height: 1.5;
+        }
 
         .btn {
             display:inline-flex;
@@ -979,7 +990,18 @@
                                 <div class="form-row"><label>服务器地址</label><input id="host" placeholder="192.168.1.100 或 example.com" value="localhost"/></div>
                                 <div class="form-row"><label>端口</label><input id="port" type="number" value="22"/></div>
                                 <div class="form-row"><label>用户名</label><input id="username" placeholder="root"/></div>
-                                <div class="form-row"><label>密码</label><input id="password" type="password" placeholder="••••••"/></div>
+                                <div class="form-row"><label>认证类型</label>
+                                    <select id="authType" onchange="toggleAuthType()">
+                                        <option value="password">密码认证</option>
+                                        <option value="key">密钥认证</option>
+                                    </select>
+                                </div>
+                                <div class="form-row" id="passwordRow"><label>密码</label><input id="password" type="password" placeholder="••••••"/></div>
+                                <div class="form-row hidden" id="privateKeyRow" style="grid-column: 1 / -1;">
+                                    <label>SSH私钥</label>
+                                    <textarea id="privateKey" rows="8" placeholder="-----BEGIN RSA PRIVATE KEY-----&#10;...&#10;-----END RSA PRIVATE KEY-----" style="font-family: monospace; font-size: 0.9em;"></textarea>
+                                </div>
+                                <div class="form-row hidden" id="passphraseRow"><label>私钥密码</label><input id="passphrase" type="password" placeholder="私钥密码（可选）"/></div>
                             </div>
                             <div class="mt-10" style="display: flex; gap: 10px; flex-wrap: wrap;">
                                 <!-- 连接按钮 -->
@@ -1015,11 +1037,11 @@
                 <div class="card" style="height: 100%; display: flex; flex-direction: column;">
                     <div class="card-hd" style="justify-content: flex-start; gap:8px;">
                         <div class="toolbar">
-                            <button class="btn ghost" onclick="createNewTab()"><i class="fa fa-plus"></i> 新建终端</button>
-                            <button class="btn ghost" onclick="fitActiveTerminal()"><i class="fa fa-expand"></i> 全屏终端</button>
-                            <button class="btn ghost" onclick="clearActive()"><i class="fa fa-eraser"></i> 清屏</button>
+                            <button class="btn ghost" id="btnNewTab"><i class="fa fa-plus"></i> 新建终端</button>
+                            <button class="btn ghost" id="terminalFullscreenBtn"><i class="fa fa-expand"></i> 全屏终端</button>
+                            <button class="btn ghost" id="btnClearTerm"><i class="fa fa-eraser"></i> 清屏</button>
                             <!-- 添加切换日志显示的按钮 -->
-                            <button class="btn ghost" onclick="toggleLogPanel()"><i class="fa fa-history"></i> 日志</button>
+                            <button class="btn ghost" id="btnToggleLog"><i class="fa fa-history"></i> 日志</button>
                         </div>
                     </div>
                     <!-- 添加日志面板 (默认隐藏) -->
@@ -1057,13 +1079,13 @@
                                 <option value="">选择服务器...</option>
                                 <!-- 选项将通过 JS 动态填充 -->
                             </select>
-                            <button class="btn primary" onclick="loadDashboardData()" id="refreshBtn">
+                            <button class="btn primary" id="refreshBtn">
                                 <i class="fa fa-sync"></i> 刷新
                             </button>
-                            <button class="btn secondary" onclick="toggleAutoRefresh()" id="autoRefreshBtn">
+                            <button class="btn secondary" id="autoRefreshBtn">
                                 <i class="fa fa-play"></i> 自动刷新
                             </button>
-                            <button class="btn ghost" onclick="toggleFullscreen()" title="全屏">
+                            <button class="btn ghost" id="dashboardFullscreenBtn" title="全屏">
                                 <i class="fa fa-expand"></i>
                             </button>
                         </div>
