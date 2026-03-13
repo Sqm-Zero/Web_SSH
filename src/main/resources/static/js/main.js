@@ -869,13 +869,45 @@ function createNewTab(name){
     fitAddon.fit();
 
     // 输入 → 发送到后端
+    // 为命令历史增加一条：按 Enter 时将本行作为命令上报到 /app/ssh/command
+    const tabState = { id: tabId, name: name || 'SSH', term, fitAddon, searchAddon, lineBuffer: '' };
     term.onData(data => {
+        // 先把用户输入原样发送给后端输入流，保证交互实时
         if (stompClient && connected) {
             stompClient.send('/app/ssh/input', {}, JSON.stringify({ data }));
         }
+        // 累积本行输入，按 Enter 上报命令
+        try {
+            // 处理退格
+            if (data === '\u0008' || data === '\u007F') { // BS 或 DEL
+                if (tabState.lineBuffer.length > 0) {
+                    tabState.lineBuffer = tabState.lineBuffer.slice(0, -1);
+                }
+                return;
+            }
+            // 回车：提交命令（忽略空白）
+            if (data === '\r' || data === '\n') {
+                const cmd = tabState.lineBuffer.trim();
+                if (cmd && stompClient && connected) {
+                    stompClient.send('/app/ssh/command', {}, JSON.stringify({ command: cmd }));
+                }
+                tabState.lineBuffer = '';
+                return;
+            }
+            // 可打印字符：累积
+            if (typeof data === 'string') {
+                // 控制字符过滤，仅保留可见字符和空格
+                const printable = data.replace(/[^\x20-\x7E\u4e00-\u9fa5]/g, '');
+                if (printable) {
+                    tabState.lineBuffer += printable;
+                }
+            }
+        } catch (e) {
+            console.warn('命令行缓冲处理失败:', e);
+        }
     });
 
-    tabs.push({ id: tabId, name: name || 'SSH', term, fitAddon, searchAddon });
+    tabs.push(tabState);
     activateTab(tabId);
 
     // 不在这里绑定 resize，改为使用全局唯一的节流处理
@@ -1027,6 +1059,143 @@ function appendOutput(text){
 function updateStatus(term){
     document.getElementById('statusLeft').textContent = connected ? '在线' : '离线';
     document.getElementById('statusRight').textContent = `行: ${term.rows}, 列: ${term.cols}`;
+}
+
+// ===== 命令历史 =====
+async function openCommandHistory() {
+    if (!window.currentServerId) {
+        alertWarn('请先选择或连接服务器后再查看命令历史');
+        return;
+    }
+    const modal = document.getElementById('commandHistoryModal');
+    const info = document.getElementById('commandHistoryServerInfo');
+    const sel = document.getElementById('savedServers');
+    if (sel && sel.selectedIndex > 0) {
+        info.textContent = sel.options[sel.selectedIndex].textContent;
+    } else {
+        info.textContent = `ID ${window.currentServerId}`;
+    }
+    modal.classList.remove('hidden');
+    await refreshCommandHistory();
+}
+
+function closeCommandHistory() {
+    document.getElementById('commandHistoryModal').classList.add('hidden');
+}
+
+async function refreshCommandHistory(limit = 50) {
+    const list = document.getElementById('commandHistoryList');
+    if (!window.currentServerId) {
+        list.innerHTML = '<div class="alert warn">未选择服务器</div>';
+        return;
+    }
+    list.innerHTML = '<div class="alert info"><i class="fa fa-spinner fa-spin"></i> 正在加载...</div>';
+    try {
+        const res = await fetch(`/api/command-history/server/${window.currentServerId}?limit=${limit}`);
+        const data = await res.json();
+        if (!data.success) {
+            list.innerHTML = `<div class="alert error">加载失败：${data.message || '未知错误'}</div>`;
+            return;
+        }
+        renderCommandHistory(data.data || []);
+    } catch (e) {
+        list.innerHTML = `<div class="alert error">请求失败：${e.message}</div>`;
+    }
+}
+
+async function searchCommandHistory() {
+    const kw = (document.getElementById('commandHistorySearchInput')?.value || '').trim();
+    const list = document.getElementById('commandHistoryList');
+    if (!window.currentServerId) {
+        alertWarn('未选择服务器');
+        return;
+    }
+    if (!kw) {
+        return refreshCommandHistory(50);
+    }
+    list.innerHTML = '<div class="alert info"><i class="fa fa-spinner fa-spin"></i> 正在搜索...</div>';
+    try {
+        const res = await fetch(`/api/command-history/server/${window.currentServerId}/search?keyword=${encodeURIComponent(kw)}&limit=50`);
+        const data = await res.json();
+        if (!data.success) {
+            list.innerHTML = `<div class="alert error">搜索失败：${data.message || '未知错误'}</div>`;
+            return;
+        }
+        renderCommandHistory(data.data || []);
+    } catch (e) {
+        list.innerHTML = `<div class="alert error">请求失败：${e.message}</div>`;
+    }
+}
+
+async function clearCommandHistory() {
+    if (!window.currentServerId) return alertWarn('未选择服务器');
+    if (!confirm('确定要清空该服务器的命令历史吗？')) return;
+    try {
+        const res = await fetch(`/api/command-history/server/${window.currentServerId}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (data.success) {
+            alertOk('已清空命令历史');
+            refreshCommandHistory();
+        } else {
+            alertErr('清空失败：' + (data.message || '未知错误'));
+        }
+    } catch (e) {
+        alertErr('请求失败：' + e.message);
+    }
+}
+
+function renderCommandHistory(items) {
+    const list = document.getElementById('commandHistoryList');
+    if (!Array.isArray(items) || items.length === 0) {
+        list.innerHTML = '<div class="alert info">暂无命令历史</div>';
+        return;
+    }
+    const frag = document.createDocumentFragment();
+    items.forEach(it => {
+        const row = document.createElement('div');
+        row.style.display = 'grid';
+        row.style.gridTemplateColumns = '1fr max-content';
+        row.style.gap = '8px';
+        row.style.borderBottom = '1px solid var(--border)';
+        row.style.padding = '8px 6px';
+        const left = document.createElement('div');
+        left.style.display = 'flex';
+        left.style.flexDirection = 'column';
+        const cmd = document.createElement('div');
+        cmd.style.fontFamily = "'Courier New', monospace";
+        cmd.style.fontSize = '0.9em';
+        cmd.textContent = it.command || '';
+        const meta = document.createElement('div');
+        meta.style.color = 'var(--muted)';
+        meta.style.fontSize = '12px';
+        const ts = it.executedAt || it.createdAt || it.time || null;
+        meta.textContent = ts ? new Date(ts).toLocaleString() : '';
+        left.appendChild(cmd);
+        left.appendChild(meta);
+        const right = document.createElement('div');
+        const runBtn = document.createElement('button');
+        runBtn.className = 'btn primary';
+        runBtn.innerHTML = '<i class="fa fa-play"></i> 运行';
+        runBtn.onclick = () => runHistoryCommand(it.command || '');
+        right.appendChild(runBtn);
+        row.appendChild(left);
+        row.appendChild(right);
+        frag.appendChild(row);
+    });
+    list.innerHTML = '';
+    list.appendChild(frag);
+}
+
+function runHistoryCommand(command) {
+    if (!command) return;
+    const t = getActive();
+    if (!t || !t.term) return alertWarn('没有活动终端');
+    // 将命令写入终端并发送到后端
+    t.term.write(command + '\r');
+    if (stompClient && connected) {
+        stompClient.send('/app/ssh/input', {}, JSON.stringify({ data: command + '\n' }));
+        stompClient.send('/app/ssh/command', {}, JSON.stringify({ command }));
+    }
 }
 
 // ===== 文件管理功能 (优化版) =====
@@ -2679,6 +2848,16 @@ document.addEventListener('DOMContentLoaded', () => {
     btnClear && btnClear.addEventListener('click', clearActive);
     const btnToggleLog = document.getElementById('btnToggleLog');
     btnToggleLog && btnToggleLog.addEventListener('click', toggleLogPanel);
+    const btnCmdHistory = document.getElementById('btnCommandHistory');
+    btnCmdHistory && btnCmdHistory.addEventListener('click', openCommandHistory);
+    const btnSearchHistory = document.getElementById('btnSearchHistory');
+    btnSearchHistory && btnSearchHistory.addEventListener('click', searchCommandHistory);
+    const btnClearHistory = document.getElementById('btnClearHistory');
+    btnClearHistory && btnClearHistory.addEventListener('click', clearCommandHistory);
+    const btnCloseHistory = document.getElementById('btnCloseHistory');
+    btnCloseHistory && btnCloseHistory.addEventListener('click', closeCommandHistory);
+    const btnRefreshHistory = document.getElementById('btnRefreshHistory');
+    btnRefreshHistory && btnRefreshHistory.addEventListener('click', () => refreshCommandHistory());
 
     // 仪表盘按钮
     const refreshBtn = document.getElementById('refreshBtn');

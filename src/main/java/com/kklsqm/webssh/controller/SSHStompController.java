@@ -19,6 +19,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -84,13 +85,14 @@ public class SSHStompController {
     @MessageMapping("/ssh/command")
     public void command(@Payload Map<String, Object> payload, Principal principal) {
         String sessionId = principal != null ? principal.getName() : null;
-        if (sessionId == null) return;
-        
+        Optional.ofNullable(sessionId)
+                .orElseThrow(() -> new RuntimeException("用户未登录"));
         String connectionId = userConnections.get(sessionId);
-        if (connectionId == null) return;
-
+        Optional.ofNullable(connectionId)
+                .orElseThrow(() -> new RuntimeException("用户未登录"));
         String command = (String) payload.get("command");
-        if (command == null || command.trim().isEmpty()) return;
+        Optional.ofNullable(command)
+                .orElseThrow(() -> new RuntimeException("命令不能为空"));
         
         ChannelShell channel = connectionManager.getChannel(connectionId);
 
@@ -102,9 +104,8 @@ public class SSHStompController {
                 
                 // 保存命令历史
                 Integer serverId = sessionServerMap.get(sessionId);
-                if (serverId != null) {
-                    commandHistoryService.saveCommand(serverId, sessionId, command);
-                }
+                Optional.ofNullable(serverId)
+                        .ifPresent(id -> commandHistoryService.saveCommand(id, sessionId, command));
             } catch (IOException e) {
                 log.error("发送SSH命令失败", e);
             }

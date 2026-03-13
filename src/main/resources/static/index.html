@@ -948,6 +948,29 @@
         <div class="sidebar-footer">v1.0 · STOMP 客户端</div>
     </aside>
 
+<!-- 命令历史 模态框 -->
+<div id="commandHistoryModal" class="modal hidden">
+    <div class="modal-content">
+        <div class="modal-header">
+            <b>命令历史</b>
+            <div style="display:flex; gap:8px; align-items:center;">
+                <input id="commandHistorySearchInput" placeholder="搜索关键字" style="width:220px;" />
+                <button class="btn ghost" id="btnSearchHistory"><i class="fa fa-search"></i></button>
+                <button class="btn warn" id="btnClearHistory"><i class="fa fa-trash"></i> 清空历史</button>
+                <button class="btn ghost" id="btnCloseHistory"><i class="fa fa-times"></i></button>
+            </div>
+        </div>
+        <div class="modal-body" style="padding:0;">
+            <div id="commandHistoryList" style="padding: 8px; overflow-y: auto;"></div>
+        </div>
+        <div class="modal-footer">
+            <span class="muted">服务器: <span id="commandHistoryServerInfo">未选择</span></span>
+            <div>
+                <button class="btn primary" id="btnRefreshHistory"><i class="fa fa-rotate"></i> 刷新</button>
+            </div>
+        </div>
+    </div>
+    </div>
     <!-- Main -->
     <main class="content">
         <div class="topbar">
@@ -1032,7 +1055,6 @@
             </div>
 
             <!-- Terminal - 修复滚动条问题 -->
-            <!-- Terminal - 修复滚动条问题 -->
             <div id="terminal-container" style="padding: 0 16px 16px; flex: 1; display: flex; flex-direction: column; overflow: hidden;">
                 <div class="card" style="height: 100%; display: flex; flex-direction: column;">
                     <div class="card-hd" style="justify-content: flex-start; gap:8px;">
@@ -1042,6 +1064,7 @@
                             <button class="btn ghost" id="btnClearTerm"><i class="fa fa-eraser"></i> 清屏</button>
                             <!-- 添加切换日志显示的按钮 -->
                             <button class="btn ghost" id="btnToggleLog"><i class="fa fa-history"></i> 日志</button>
+                            <button class="btn ghost" id="btnCommandHistory"><i class="fa fa-clock-rotate-left"></i> 命令历史</button>
                         </div>
                     </div>
                     <!-- 添加日志面板 (默认隐藏) -->
@@ -1255,6 +1278,7 @@
                         </div>
                     </div>
                 </div>
+            </div>
             </div>
         </section>
     </main>
