@@ -18,20 +18,19 @@ let lastSelectedFile = null; // 用于 Shift 选择
 function switchPage(page, el) {
     document.querySelectorAll('.nav .item').forEach(n => n.classList.remove('active'));
     if (el) el.classList.add('active');
-    ['ssh','dashboard','files','settings'].forEach(p => { // 确保 'dashboard' 在数组中
+    ['ssh','dashboard','files','settings','scheduler'].forEach(p => {
         const sec = document.getElementById('page-'+p);
         if (!sec) return;
         if (p === page) {
             sec.classList.remove('hidden');
-            // 如果切换到仪表盘页面，刷新服务器列表
             if (p === 'dashboard') {
-                // 确保 populateDashboardServerSelect 在 DOM 加载后可用
                 if (document.readyState === 'loading') {
                     document.addEventListener('DOMContentLoaded', populateDashboardServerSelect);
                 } else {
                     populateDashboardServerSelect();
                 }
             }
+            if (p === 'scheduler') loadSchedulerPage();
         } else {
             sec.classList.add('hidden');
         }
@@ -303,6 +302,7 @@ function loadServerConfig() {
     document.getElementById('port').value = server.port || 22;
     document.getElementById('username').value = server.username || '';
     document.getElementById('serverName').value = server.name || '';
+    document.getElementById('serverTags').value = server.tags || '';
     
     // 加载认证类型
     const authType = server.authType || 'password';
@@ -663,12 +663,14 @@ function saveToLocal(host, port, username, password, authType){
 async function saveToServer(host, port, username, password, authType, privateKey, passphrase) {
     try {
         const name = document.getElementById('serverName').value.trim();
-        const serverData = { 
-            name: name || `${host}:${port}`, 
-            host, 
-            port, 
-            username, 
-            authType: authType || 'password'
+        const tags = document.getElementById('serverTags').value.trim();
+        const serverData = {
+            name: name || `${host}:${port}`,
+            host,
+            port,
+            username,
+            authType: authType || 'password',
+            tags: tags || null
         };
         
         // 根据认证类型添加相应的认证信息
@@ -807,16 +809,30 @@ async function fetchServers() {
         if (sel) { // 确保元素存在
             sel.innerHTML = '<option value="">选择已保存的服务器...</option>';
             servers.forEach((s, idx) => {
-                // 注意：这里的 value 和 loadSavedServers 略有不同，
-                // 可以用索引，也可以用服务器ID，关键是要和 loadServerConfig 匹配
-                // 这里暂时用索引加一个偏移量来区分远程和本地？或者用不同的标识？
-                // 简单起见，先用索引，但 loadServerConfig 需要能处理
-                // 更好的方式可能是统一数据结构或在 option 上加属性标识来源
                 const opt = document.createElement('option');
-                opt.value = `remote_${s.id}`; // 使用 remote_ 前缀和服务器ID区分
+                opt.value = `remote_${s.id}`;
                 opt.textContent = `${s.name || s.host}:${s.port} (${s.username})`;
                 opt.dataset.server = JSON.stringify(s); // 存储完整数据
                 sel.appendChild(opt);
+            });
+        }
+
+        // 渲染动态标签过滤按钮
+        const tagBtns = document.getElementById('dynamicTagBtns');
+        if (tagBtns) {
+            const allTags = new Set();
+            servers.forEach(s => {
+                if (s.tags) s.tags.split(',').map(t => t.trim()).filter(Boolean).forEach(t => allTags.add(t));
+            });
+            tagBtns.innerHTML = '';
+            allTags.forEach(tag => {
+                const btn = document.createElement('button');
+                btn.className = 'btn ghost tag-filter-btn';
+                btn.dataset.tag = tag;
+                btn.style.cssText = 'font-size:12px; padding:2px 10px;';
+                btn.textContent = tag;
+                btn.onclick = () => filterByTag(btn, tag);
+                tagBtns.appendChild(btn);
             });
         }
         // ======================================================
@@ -832,6 +848,22 @@ async function fetchServers() {
 }
 
 // ===== Xterm tabs =====
+// 标签过滤
+function filterByTag(btn, tag) {
+    document.querySelectorAll('.tag-filter-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const sel = document.getElementById('savedServers');
+    if (!sel) return;
+    Array.from(sel.options).forEach(opt => {
+        if (!opt.dataset.server) { opt.style.display = ''; return; }
+        if (!tag) { opt.style.display = ''; return; }
+        try {
+            const s = JSON.parse(opt.dataset.server);
+            opt.style.display = (s.tags && s.tags.split(',').map(t => t.trim()).includes(tag)) ? '' : 'none';
+        } catch { opt.style.display = ''; }
+    });
+}
+
 function createNewTab(name){
     const tabId = 'tab-' + Date.now();
     const terminalSettings = loadTerminalSettings();
@@ -2975,3 +3007,265 @@ window.toggleDashboardFullscreen = toggleDashboardFullscreen;
 
 // 为路径显示区域添加点击事件以激活输入框
 document.getElementById('currentPathDisplay').addEventListener('click', activatePathInput);
+// ===== 在线文件编辑器 =====
+let monacoEditor = null;
+let editorCurrentPath = null;
+let editorCurrentServerId = null;
+
+// 可编辑的文本文件扩展名
+const TEXT_EXTENSIONS = new Set([
+    'txt','log','md','json','xml','yaml','yml','toml','ini','conf','cfg',
+    'sh','bash','zsh','fish','py','js','ts','java','go','rs','c','cpp','h',
+    'html','htm','css','scss','less','sql','env','properties','gradle','pom',
+    'dockerfile','gitignore','gitattributes','editorconfig','htaccess'
+]);
+
+function isTextFile(filename) {
+    const ext = filename.split('.').pop().toLowerCase();
+    return TEXT_EXTENSIONS.has(ext);
+}
+
+function getMonacoLanguage(filename) {
+    const ext = filename.split('.').pop().toLowerCase();
+    const map = {
+        js:'javascript', ts:'typescript', py:'python', java:'java', go:'go',
+        rs:'rust', c:'c', cpp:'cpp', h:'c', sh:'shell', bash:'shell',
+        html:'html', htm:'html', css:'css', scss:'scss', less:'less',
+        json:'json', xml:'xml', yaml:'yaml', yml:'yaml', toml:'ini',
+        sql:'sql', md:'markdown', dockerfile:'dockerfile'
+    };
+    return map[ext] || 'plaintext';
+}
+
+async function openFileEditor() {
+    document.getElementById('fileContextMenu').classList.remove('show');
+    if (!selectedFile || selectedFile.isDirectory) {
+        alertWarn('请选择一个文件');
+        return;
+    }
+    if (!isTextFile(selectedFile.name)) {
+        alertWarn('该文件类型不支持在线编辑（仅支持文本文件）');
+        return;
+    }
+    const serverId = currentFileManagerServer.id;
+    const fullPath = currentPath === '/' ? `/${selectedFile.name}` : `${currentPath}/${selectedFile.name}`;
+
+    try {
+        const res = await fetch(`/api/servers/${serverId}/file/content?path=${encodeURIComponent(fullPath)}`);
+        const data = await res.json();
+        if (!data.success) throw new Error(data.message);
+
+        editorCurrentPath = fullPath;
+        editorCurrentServerId = serverId;
+        document.getElementById('editorFileName').textContent = fullPath;
+        document.getElementById('fileEditorModal').classList.remove('hidden');
+
+        initMonacoEditor(data.data, getMonacoLanguage(selectedFile.name));
+    } catch (e) {
+        alertErr('打开文件失败: ' + e.message);
+    }
+}
+
+function initMonacoEditor(content, language) {
+    const container = document.getElementById('monacoContainer');
+    if (monacoEditor) {
+        monacoEditor.dispose();
+        monacoEditor = null;
+    }
+    container.innerHTML = '';
+
+    require.config({ paths: { vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs' } });
+    require(['vs/editor/editor.main'], function () {
+        monacoEditor = monaco.editor.create(container, {
+            value: content,
+            language: language,
+            theme: document.body.classList.contains('theme-light') ? 'vs' : 'vs-dark',
+            fontSize: 14,
+            minimap: { enabled: false },
+            automaticLayout: true,
+            scrollBeyondLastLine: false
+        });
+    });
+}
+
+async function saveEditorFile() {
+    if (!monacoEditor || !editorCurrentPath || !editorCurrentServerId) return;
+    const content = monacoEditor.getValue();
+    try {
+        const res = await fetch(`/api/servers/${editorCurrentServerId}/file/content?path=${encodeURIComponent(editorCurrentPath)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content })
+        });
+        const data = await res.json();
+        if (data.success) alertOk('文件保存成功');
+        else throw new Error(data.message);
+    } catch (e) {
+        alertErr('保存失败: ' + e.message);
+    }
+}
+
+function closeFileEditorModal() {
+    document.getElementById('fileEditorModal').classList.add('hidden');
+    if (monacoEditor) { monacoEditor.dispose(); monacoEditor = null; }
+    editorCurrentPath = null;
+    editorCurrentServerId = null;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const saveBtn = document.getElementById('saveFileBtn');
+    const closeBtn = document.getElementById('closeEditorBtn');
+    if (saveBtn) saveBtn.addEventListener('click', saveEditorFile);
+    if (closeBtn) closeBtn.addEventListener('click', closeFileEditorModal);
+});
+
+// ===== 定时任务管理 =====
+let schedulerServers = [];
+
+async function loadSchedulerPage() {
+    await loadSchedulerServers();
+    await refreshSchedulerTable();
+}
+
+async function loadSchedulerServers() {
+    try {
+        const res = await fetch('/api/servers');
+        schedulerServers = await res.json();
+        const sel = document.getElementById('taskServerId');
+        if (sel) {
+            sel.innerHTML = schedulerServers.map(s =>
+                `<option value="${s.id}">${s.name || s.host}:${s.port}</option>`
+            ).join('');
+        }
+    } catch (e) { console.error('加载服务器列表失败', e); }
+}
+
+async function refreshSchedulerTable() {
+    const tbody = document.getElementById('schedulerTableBody');
+    if (!tbody) return;
+    try {
+        const res = await fetch('/api/scheduled-tasks');
+        const data = await res.json();
+        if (!data.success) throw new Error(data.message);
+        const tasks = data.data;
+        if (tasks.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" style="padding:16px;text-align:center;color:var(--muted);">暂无定时任务，点击「新建任务」创建</td></tr>';
+            return;
+        }
+        tbody.innerHTML = tasks.map(t => {
+            const server = schedulerServers.find(s => s.id == t.serverId);
+            const serverName = server ? (server.name || server.host) : `ID:${t.serverId}`;
+            const lastRun = t.lastRun ? new Date(t.lastRun).toLocaleString() : '从未执行';
+            const statusBadge = t.enabled
+                ? '<span style="color:var(--acc-2);font-size:12px;"><i class="fa fa-circle"></i> 启用</span>'
+                : '<span style="color:var(--muted);font-size:12px;"><i class="fa fa-circle"></i> 禁用</span>';
+            return `<tr style="border-bottom:1px solid var(--border);">
+                <td style="padding:8px;">${escHtml(t.name)}</td>
+                <td style="padding:8px;">${escHtml(serverName)}</td>
+                <td style="padding:8px;font-family:monospace;font-size:12px;">${escHtml(t.cronExpr)}</td>
+                <td style="padding:8px;">${statusBadge}</td>
+                <td style="padding:8px;font-size:12px;color:var(--muted);">${lastRun}</td>
+                <td style="padding:8px;">
+                    <div style="display:flex;gap:4px;">
+                        <button class="btn ghost" style="font-size:11px;padding:2px 8px;" onclick="runTaskNow(${t.id})" title="立即执行"><i class="fa fa-play"></i></button>
+                        <button class="btn ghost" style="font-size:11px;padding:2px 8px;" onclick="toggleTask(${t.id})" title="${t.enabled ? '禁用' : '启用'}"><i class="fa fa-${t.enabled ? 'pause' : 'play-circle'}"></i></button>
+                        <button class="btn ghost" style="font-size:11px;padding:2px 8px;" onclick="openEditTaskModal(${t.id})" title="编辑"><i class="fa fa-edit"></i></button>
+                        <button class="btn ghost" style="font-size:11px;padding:2px 8px;color:var(--danger);" onclick="deleteTask(${t.id})" title="删除"><i class="fa fa-trash"></i></button>
+                    </div>
+                </td>
+            </tr>`;
+        }).join('');
+    } catch (e) {
+        tbody.innerHTML = `<tr><td colspan="6" style="padding:16px;text-align:center;color:var(--danger);">加载失败: ${e.message}</td></tr>`;
+    }
+}
+
+function escHtml(str) {
+    return String(str || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function openCreateTaskModal() {
+    document.getElementById('taskModalTitle').textContent = '新建定时任务';
+    document.getElementById('taskId').value = '';
+    document.getElementById('taskName').value = '';
+    document.getElementById('taskCommand').value = '';
+    document.getElementById('taskCron').value = '0 */5 * * * *';
+    document.getElementById('taskEnabled').checked = true;
+    loadSchedulerServers();
+    document.getElementById('taskModal').classList.remove('hidden');
+}
+
+async function openEditTaskModal(id) {
+    const res = await fetch('/api/scheduled-tasks');
+    const data = await res.json();
+    const task = data.data.find(t => t.id === id);
+    if (!task) return;
+    document.getElementById('taskModalTitle').textContent = '编辑定时任务';
+    document.getElementById('taskId').value = task.id;
+    document.getElementById('taskName').value = task.name;
+    document.getElementById('taskCommand').value = task.command;
+    document.getElementById('taskCron').value = task.cronExpr;
+    document.getElementById('taskEnabled').checked = !!task.enabled;
+    await loadSchedulerServers();
+    document.getElementById('taskServerId').value = task.serverId;
+    document.getElementById('taskModal').classList.remove('hidden');
+}
+
+function closeTaskModal() {
+    document.getElementById('taskModal').classList.add('hidden');
+}
+
+async function saveTask() {
+    const id = document.getElementById('taskId').value;
+    const payload = {
+        name: document.getElementById('taskName').value.trim(),
+        serverId: parseInt(document.getElementById('taskServerId').value),
+        command: document.getElementById('taskCommand').value.trim(),
+        cronExpr: document.getElementById('taskCron').value.trim(),
+        enabled: document.getElementById('taskEnabled').checked
+    };
+    if (!payload.name || !payload.command || !payload.cronExpr) {
+        alertWarn('请填写任务名称、命令和Cron表达式');
+        return;
+    }
+    try {
+        const url = id ? `/api/scheduled-tasks/${id}` : '/api/scheduled-tasks';
+        const method = id ? 'PUT' : 'POST';
+        const res = await fetch(url, { method, headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.message);
+        alertOk(id ? '任务已更新' : '任务已创建');
+        closeTaskModal();
+        refreshSchedulerTable();
+    } catch (e) { alertErr('保存失败: ' + e.message); }
+}
+
+async function runTaskNow(id) {
+    try {
+        const res = await fetch(`/api/scheduled-tasks/${id}/run`, { method: 'POST' });
+        const data = await res.json();
+        if (data.success) {
+            alertOk('执行完成');
+            refreshSchedulerTable();
+        } else throw new Error(data.message);
+    } catch (e) { alertErr('执行失败: ' + e.message); }
+}
+
+async function toggleTask(id) {
+    try {
+        const res = await fetch(`/api/scheduled-tasks/${id}/toggle`, { method: 'PUT' });
+        const data = await res.json();
+        if (data.success) { refreshSchedulerTable(); }
+        else throw new Error(data.message);
+    } catch (e) { alertErr('操作失败: ' + e.message); }
+}
+
+async function deleteTask(id) {
+    if (!confirm('确认删除该定时任务？')) return;
+    try {
+        const res = await fetch(`/api/scheduled-tasks/${id}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (data.success) { alertOk('已删除'); refreshSchedulerTable(); }
+        else throw new Error(data.message);
+    } catch (e) { alertErr('删除失败: ' + e.message); }
+}

@@ -1,5 +1,6 @@
 package com.kklsqm.webssh.controller;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.Session;
@@ -28,12 +29,21 @@ public class ServerController {
     private SshServiceService serverService;
 
     /**
-     * 获取服务器列表
+     * 获取服务器列表，支持按标签过滤
      */
     @GetMapping
-    public ResponseEntity<List<SshService>> getServers() {
-        log.info("获取服务器列表");
-        List<SshService> servers = serverService.list();
+    public ResponseEntity<List<SshService>> getServers(
+            @RequestParam(required = false) String tag) {
+        log.info("获取服务器列表, tag={}", tag);
+        List<SshService> servers;
+        if (tag != null && !tag.isBlank()) {
+            servers = serverService.list(
+                new LambdaQueryWrapper<SshService>()
+                    .like(SshService::getTags, tag)
+            );
+        } else {
+            servers = serverService.list();
+        }
         return ResponseEntity.ok(servers);
     }
 

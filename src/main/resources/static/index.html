@@ -920,6 +920,8 @@
             max-height: 90vh;
         }
     </style>
+    <!-- Monaco Editor -->
+    <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js"></script>
 </head>
 <body>
 <div class="shell">
@@ -943,6 +945,7 @@
             <div class="item" onclick="switchPage('dashboard', this)"><i class="fa fa-chart-line"></i> 仪表盘</div>
             <div class="item" data-page="files" onclick="switchPage('files', this)"><i class="fas fa-folder"></i><span>文件管理</span></div>
             <div class="item" data-page="settings" onclick="switchPage('settings', this)"><i class="fas fa-gear"></i><span>设置</span></div>
+            <div class="item" data-page="scheduler" onclick="switchPage('scheduler', this)"><i class="fas fa-clock"></i><span>定时任务</span></div>
         </nav>
 
         <div class="sidebar-footer">v1.0 · STOMP 客户端</div>
@@ -988,6 +991,13 @@
 
         <!-- Pages -->
         <section class="page" id="page-ssh">
+            <!-- 标签过滤栏 -->
+            <div id="tagFilterBar" style="padding:8px 16px 0; display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <span style="font-size:12px; color:var(--muted);"><i class="fa fa-tag"></i> 标签过滤:</span>
+                <button class="btn ghost tag-filter-btn active" data-tag="" onclick="filterByTag(this, '')"
+                    style="font-size:12px; padding:2px 10px;">全部</button>
+                <div id="dynamicTagBtns" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
+            </div>
             <!-- 连接面板 - 添加ID便于定位 -->
             <div id="connection-panel" class="grid cols-2" style="padding:16px; gap:16px;">
                 <!-- Connection card -->
@@ -1025,6 +1035,7 @@
                                     <textarea id="privateKey" rows="8" placeholder="-----BEGIN RSA PRIVATE KEY-----&#10;...&#10;-----END RSA PRIVATE KEY-----" style="font-family: monospace; font-size: 0.9em;"></textarea>
                                 </div>
                                 <div class="form-row hidden" id="passphraseRow"><label>私钥密码</label><input id="passphrase" type="password" placeholder="私钥密码（可选）"/></div>
+                                <div class="form-row"><label>标签</label><input id="serverTags" placeholder="生产,web（逗号分隔）"/></div>
                             </div>
                             <div class="mt-10" style="display: flex; gap: 10px; flex-wrap: wrap;">
                                 <!-- 连接按钮 -->
@@ -1180,6 +1191,82 @@
                 </div>
             </div>
         </section>
+
+        <!-- File Editor Modal -->
+        <div id="fileEditorModal" class="modal hidden" style="z-index:2000;">
+            <div class="modal-content" style="width:85vw;height:85vh;display:flex;flex-direction:column;max-width:1200px;">
+                <div class="modal-header" style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border);">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                        <i class="fa fa-file-code" style="color:var(--acc);"></i>
+                        <span id="editorFileName" style="font-family:monospace;font-size:13px;"></span>
+                    </div>
+                    <div style="display:flex;gap:8px;">
+                        <button class="btn primary" id="saveFileBtn"><i class="fa fa-save"></i> 保存</button>
+                        <button class="btn ghost" id="closeEditorBtn"><i class="fa fa-times"></i></button>
+                    </div>
+                </div>
+                <div id="monacoContainer" style="flex:1;overflow:hidden;"></div>
+            </div>
+        </div>
+
+        <!-- Scheduler page -->
+        <section class="page hidden" id="page-scheduler">
+            <div style="padding:16px; height:100%; display:flex; flex-direction:column; gap:16px;">
+                <div class="card">
+                    <div class="card-hd">
+                        <div style="display:flex;align-items:center;gap:8px;"><i class="fa fa-clock"></i><b>定时任务</b></div>
+                        <button class="btn primary" onclick="openCreateTaskModal()"><i class="fa fa-plus"></i> 新建任务</button>
+                    </div>
+                    <div class="card-bd" style="overflow-x:auto;">
+                        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                            <thead>
+                                <tr style="border-bottom:1px solid var(--border);color:var(--muted);">
+                                    <th style="padding:8px;text-align:left;">任务名</th>
+                                    <th style="padding:8px;text-align:left;">服务器</th>
+                                    <th style="padding:8px;text-align:left;">Cron</th>
+                                    <th style="padding:8px;text-align:left;">状态</th>
+                                    <th style="padding:8px;text-align:left;">上次执行</th>
+                                    <th style="padding:8px;text-align:left;">操作</th>
+                                </tr>
+                            </thead>
+                            <tbody id="schedulerTableBody">
+                                <tr><td colspan="6" style="padding:16px;text-align:center;color:var(--muted);">加载中...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Create/Edit Task Modal -->
+        <div id="taskModal" class="modal hidden">
+            <div class="modal-content" style="max-width:520px;">
+                <div class="modal-header">
+                    <b id="taskModalTitle">新建定时任务</b>
+                    <button class="btn ghost" onclick="closeTaskModal()"><i class="fa fa-times"></i></button>
+                </div>
+                <div class="modal-body" style="padding:16px;">
+                    <input type="hidden" id="taskId">
+                    <div class="form-row"><label>任务名称</label><input id="taskName" placeholder="我的定时任务"/></div>
+                    <div class="form-row"><label>服务器</label>
+                        <select id="taskServerId"></select>
+                    </div>
+                    <div class="form-row"><label>执行命令</label><input id="taskCommand" placeholder="df -h"/></div>
+                    <div class="form-row"><label>Cron 表达式</label>
+                        <input id="taskCron" placeholder="0 */5 * * * * (每5分钟)"/>
+                        <small style="color:var(--muted);font-size:11px;">格式: 秒 分 时 日 月 周，如 0 0 2 * * * 表示每天2点</small>
+                    </div>
+                    <div class="form-row" style="flex-direction:row;align-items:center;gap:8px;">
+                        <input type="checkbox" id="taskEnabled" checked style="width:auto;">
+                        <label for="taskEnabled" style="margin:0;">启用</label>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn ghost" onclick="closeTaskModal()">取消</button>
+                    <button class="btn primary" onclick="saveTask()">保存</button>
+                </div>
+            </div>
+        </div>
 
         <!-- Settings page -->
         <section class="page hidden" id="page-settings">
@@ -1400,6 +1487,7 @@
     <div class="menu-item" onclick="deleteSelectedFile()"><i class="fa fa-trash"></i> 删除</div>
     <div class="menu-item" onclick="renameSelectedFile()"><i class="fa fa-edit"></i> 重命名</div>
     <div class="menu-item" onclick="showFileInfo()"><i class="fa fa-info-circle"></i> 属性</div>
+    <div class="menu-item" id="editFileMenuItem" onclick="openFileEditor()"><i class="fa fa-file-code"></i> 编辑</div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>

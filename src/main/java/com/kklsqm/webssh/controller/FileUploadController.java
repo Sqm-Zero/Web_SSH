@@ -134,6 +134,39 @@ public class FileUploadController {
         }
     }
 
+    /**
+     * 读取远程文件文本内容
+     */
+    @GetMapping("/{id}/file/content")
+    public ResponseEntity<?> readFileContent(
+            @PathVariable Long id,
+            @RequestParam String path) {
+        SshService server = getSshService(id);
+        try {
+            String content = fileTransferService.readFileContent(server, path);
+            return ResponseEntity.ok(Map.of("success", true, "data", content));
+        } catch (Exception e) {
+            return error("读取文件失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 保存远程文件文本内容
+     */
+    @PostMapping("/{id}/file/content")
+    public ResponseEntity<?> saveFileContent(
+            @PathVariable Long id,
+            @RequestParam String path,
+            @RequestBody Map<String, String> body) {
+        SshService server = getSshService(id);
+        try {
+            fileTransferService.saveFileContent(server, path, body.getOrDefault("content", ""));
+            return ResponseEntity.ok(Map.of("success", true, "message", "保存成功"));
+        } catch (Exception e) {
+            return error("保存文件失败: " + e.getMessage());
+        }
+    }
+
     // ========== 辅助方法 ==========
 
     private SshService getSshService(Long id) {

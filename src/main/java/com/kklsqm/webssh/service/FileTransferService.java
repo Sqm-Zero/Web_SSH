@@ -8,8 +8,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
@@ -180,6 +182,53 @@ public class FileTransferService {
             sftpChannel.rename(oldPath, newPath);
             log.info("文件重命名成功: {} -> {}", oldPath, newPath);
 
+        } finally {
+            closeConnections(sftpChannel, session);
+        }
+    }
+
+    /**
+     * 读取远程文件文本内容（限 2MB）
+     */
+    public String readFileContent(SshService server, String remotePath) throws Exception {
+        Session session = null;
+        ChannelSftp sftpChannel = null;
+        try {
+            session = createSession(server);
+            sftpChannel = (ChannelSftp) session.openChannel("sftp");
+            sftpChannel.connect();
+            try (InputStream in = sftpChannel.get(remotePath);
+                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                int total = 0;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    total += n;
+                    if (total > 2 * 1024 * 1024) throw new RuntimeException("文件超过 2MB，不支持在线编辑");
+                }
+                return out.toString(StandardCharsets.UTF_8);
+            }
+        } finally {
+            closeConnections(sftpChannel, session);
+        }
+    }
+
+    /**
+     * 保存文本内容到远程文件
+     */
+    public void saveFileContent(SshService server, String remotePath, String content) throws Exception {
+        Session session = null;
+        ChannelSftp sftpChannel = null;
+        try {
+            session = createSession(server);
+            sftpChannel = (ChannelSftp) session.openChannel("sftp");
+            sftpChannel.connect();
+            byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+            try (InputStream in = new ByteArrayInputStream(bytes)) {
+                sftpChannel.put(in, remotePath);
+            }
+            log.info("文件保存成功: {}", remotePath);
         } finally {
             closeConnections(sftpChannel, session);
         }
