@@ -29,6 +29,7 @@ public class SshService {
     private String authType; // 认证类型: password, key
     private String privateKey; // SSH私钥 (可选，用于密钥认证)
     private String passphrase; // 私钥密码 (可选)
+    private String tags; // 标签，逗号分隔，如 "生产,web"
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

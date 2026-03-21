@@ -34,7 +34,6 @@ public class DashboardController {
 
     private final SSHConnectionManager connectionManager; // 重用现有的 SSH 连接管理器
 
-    // 可选：用于缓存历史数据，避免频繁执行命令
     private final Map<Long, List<Map<String, Object>>> historyCache = new ConcurrentHashMap<>();
     private final Map<Long, Long> lastFetchTime = new ConcurrentHashMap<>();
     private static final long CACHE_DURATION_MS = 5 * 60 * 1000; // 5分钟缓存
@@ -73,9 +72,11 @@ public class DashboardController {
 
             try {
                 Session session = connectionManager.getSession(connectionId);
-                if (session == null || !session.isConnected()) {
+                /*if (session == null || !session.isConnected()) {
                     throw new JSchException("无法建立或获取有效的SSH会话");
-                }
+                }*/
+                Optional.ofNullable(session)
+                        .orElseThrow(() -> new RuntimeException("无法获取有效的SSH会话"));
 
                 Map<String, Double> metrics = new HashMap<>();
 
